@@ -41,6 +41,7 @@ jobs:
         echo "DISABLE_FST=$(cat $CONFIG_ENV | grep -w "DISABLE_FST" | head -n 1 | cut -d "=" -f 2)" >> $GITHUB_ENV
         echo "ENABLE_NETHUNTER=$(cat $CONFIG_ENV | grep -w "ENABLE_NETHUNTER" | head -n 1 | cut -d "=" -f 2)" >> $GITHUB_ENV
         echo "AUTO_PATCH=$(cat $CONFIG_ENV | grep -w "AUTO_PATCH" | head -n 1 | cut -d "=" -f 2)" >> $GITHUB_ENV
+        echo "MODEM_DRIVER_IMG=$(cat $CONFIG_ENV | grep -E "^MODEM_DRIVER_IMG=" | head -n 1 | cut -d "=" -f 2-)" >> $GITHUB_ENV
         
     - name: Set swap to 10G
       uses: pierotofy/set-swap-space@master
@@ -52,7 +53,7 @@ jobs:
         echo "BUILD_TIME=$(TZ=Asia/Shanghai date "+%Y%m%d%H%M")" >> $GITHUB_ENV
         echo "DEVICE=$(echo ${{ env.KERNEL_CONFIG }} | sed 's!vendor/!!;s/_defconfig//;s/_user//;s/-perf//')" >> $GITHUB_ENV
         sudo apt-get update
-        sudo apt install -y curl python2 llvm lld wget vim git ccache automake flex lzop bison gperf build-essential zip zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev liblz4-tool make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler kmod python3 python3-pip
+        sudo apt install -y curl python2 llvm lld wget vim git ccache automake flex lzop bison gperf build-essential zip zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev liblz4-tool make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler kmod python3 python3-pip e2fsprogs
         mkdir -p $GITHUB_WORKSPACE/kernel_workspace
 
   
@@ -230,6 +231,37 @@ jobs:
         chmod +x pack_kernel.sh
         ./pack_kernel.sh
 
+    - name: Inject balong_modem.ko into stock modem_driver
+      if: env.CHECK_FILE_IS_OK == 'true' && env.MODEM_DRIVER_IMG != ''
+      run: |
+        cd $GITHUB_WORKSPACE
+        KO=$(find kernel_workspace/android-kernel/out -name 'balong_modem.ko' | head -n 1)
+        if [ -z "$KO" ]; then
+            echo "balong_modem.ko not found in the build output; is CONFIG_HISI_BALONG_MODEM=m?"
+            find kernel_workspace/android-kernel/out -name '*.ko' | head
+            exit 1
+        fi
+        echo "module: $KO ($(stat -c%s "$KO") bytes)"
+
+        # MODEM_DRIVER_IMG may be a local path or an URL.
+        case "$MODEM_DRIVER_IMG" in
+            http://*|https://*)
+                echo "downloading $MODEM_DRIVER_IMG"
+                curl -fL --retry 3 -o modem_driver_stock.img "$MODEM_DRIVER_IMG"
+                STOCK=modem_driver_stock.img
+                ;;
+            *)
+                STOCK="$MODEM_DRIVER_IMG"
+                ;;
+        esac
+
+        mkdir -p out_modem
+        bash scripts/inject_modem_ko.sh \
+            "$STOCK" \
+            "$KO" \
+            "out_modem/modem_driver.img"
+        echo "MODEM_DRIVER_OUT=out_modem/modem_driver.img" >> $GITHUB_ENV
+
     - name: Make Anykernel3
       if: env.CHECK_FILE_IS_OK == 'true'
       run: |
@@ -294,10 +326,17 @@ jobs:
       with:
         name: dtbo-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
         path: kernel_workspace/android-kernel/out/arch/${{ env.ARCH }}/boot/dtbo.img
-
     - name: Upload boot image
       if: env.MAKE_BOOT_IMAGE_IS_OK == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: boot${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
         path: kernel_workspace/boot.img
+
+    - name: Upload modem_driver image
+      if: env.CHECK_FILE_IS_OK == 'true' && env.MODEM_DRIVER_OUT != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: modem_driver${{ env.UPLOADNAME }}-${{ env.DEVICE }}-${{ env.BUILD_TIME }}
+        path: ${{ github.workspace }}/${{ env.MODEM_DRIVER_OUT }}
+
