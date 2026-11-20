@@ -40,6 +40,16 @@ debugfs -R "ls -l /" "$STOCK_IMG" 2>/dev/null | sed 's/^/[inject]   /'
 
 cp "$STOCK_IMG" "$OUT_IMG"
 
+# Refuse early if the module cannot possibly fit. debugfs will happily
+# "write" an oversized file and report success, leaving the tail as holes.
+fs_bytes=$(stat -c%s "$OUT_IMG")
+ko_bytes=$(stat -c%s "$KO")
+# The old module's blocks are freed first, so ~the whole fs is available,
+# but keep a little headroom for the directory entry and lost+found.
+avail=$(( fs_bytes - fs_bytes / 64 ))
+log "module $ko_bytes bytes, filesystem $fs_bytes bytes (usable ~$avail)"
+[ "$ko_bytes" -le "$avail" ] || die "module is ${ko_bytes} bytes but the image only holds ~${avail}; strip it first"
+
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp "$KO" "$STAGE/balong_modem.ko"
@@ -53,12 +63,22 @@ debugfs -w -R "write $STAGE/balong_modem.ko /balong_modem.ko" "$OUT_IMG" 2>&1 | 
 log "resulting contents:"
 debugfs -R "ls -l /" "$OUT_IMG" 2>/dev/null | sed 's/^/[inject]   /'
 
-# stat the inode to be sure the data landed; the ls listing can report a
-# stale size on some e2fsprogs builds.
-written=$(debugfs -R "stat /balong_modem.ko" "$OUT_IMG" 2>/dev/null \
-	| awk '/^User:.*Size:/{print $NF}')
-expect=$(stat -c%s "$KO")
-log "written size: ${written:-unknown} (expected $expect)"
-[ "$written" = "$expect" ] || die "size mismatch after write"
+# The freshly written file can report the requested size even when the
+# data did not fit: debugfs bumps the inode size regardless and silently
+# leaves the missing blocks as holes. Read the file back out and compare
+# content, which catches truncation that a size check cannot.
+verify=/tmp/verify_back.ko
+rm -f "$verify"
+debugfs -R "dump /balong_modem.ko $verify" "$OUT_IMG" 2>/dev/null
+[ -f "$verify" ] || die "could not read the module back out of the image"
+
+want=$(md5sum "$KO" | cut -d' ' -f1)
+got=$(md5sum "$verify" | cut -d' ' -f1)
+if [ "$want" != "$got" ]; then
+	rm -f "$verify"
+	die "content mismatch after write (in=$want out=$got); image too small for $(stat -c%s "$KO") bytes?"
+fi
+rm -f "$verify"
+log "verified: module content round-trips intact"
 
 log "ok: $OUT_IMG"
