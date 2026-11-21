@@ -243,21 +243,17 @@ jobs:
         fi
         echo "module: $KO ($(stat -c%s "$KO") bytes)"
 
-        # The kernel is built with CONFIG_DEBUG_INFO=y, so an unstripped
-        # module carries the full DWARF data: balong_modem.ko comes out at
-        # ~100MB against a 20MB partition. The stock .ko in the shipped
-        # image has no .debug_* sections at all (5.9MB), so strip the same
-        # way before it goes anywhere near the filesystem.
+        # CONFIG_DEBUG_INFO is off now, matching the stock build: the shipped
+        # .ko has no .debug_* sections and is 5.9MB, and the stock vmlinux
+        # has none either. Stripping stays as a guard in case the config
+        # ever flips back, but on a debug-info-free build it is a no-op.
         STRIP=$(command -v aarch64-linux-gnu-strip || command -v llvm-strip || command -v strip)
-        if [ -z "$STRIP" ]; then
-            echo "no strip tool available"
-            exit 1
+        if [ -n "$STRIP" ]; then
+            cp "$KO" balong_modem_stripped.ko
+            "$STRIP" --strip-debug balong_modem_stripped.ko
+            KO=balong_modem_stripped.ko
+            echo "after strip: $(stat -c%s "$KO") bytes"
         fi
-        echo "stripping with $STRIP"
-        cp "$KO" balong_modem_stripped.ko
-        "$STRIP" --strip-debug balong_modem_stripped.ko
-        KO=balong_modem_stripped.ko
-        echo "stripped: $(stat -c%s "$KO") bytes"
 
         # MODEM_DRIVER_IMG may be a local path or an URL.
         case "$MODEM_DRIVER_IMG" in
